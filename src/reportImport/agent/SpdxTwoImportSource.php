@@ -18,6 +18,7 @@ use Fossology\Lib\Util\StringOperation;
 require_once 'ReportImportData.php';
 require_once 'ReportImportDataItem.php';
 require_once 'ImportSource.php';
+require_once 'ReportImportHelper.php';
 
 class SpdxTwoImportSource implements ImportSource
 {
@@ -283,39 +284,31 @@ class SpdxTwoImportSource implements ImportSource
       $licenseTextLiteral != null) {
       $seeAlsoLiteral = $license->getLiteral("rdfs:seeAlso");
       $rawLicenseId = $licenseIdLiteral->getValue();
-      $licenseId = $this->stripLicenseRefPrefix($rawLicenseId);
+      $licenseId = ReportImportHelper::stripLicenseRefPrefix($rawLicenseId);
 
+      $isCustomText = false;
       if ($license->isA('spdx:ExtractedLicensingInfo') &&
         (strlen($licenseId) > 33 &&
           substr($licenseId, -33, 1) === "-" &&
           ctype_alnum(substr($licenseId, -32))
         )) {
         $licenseId = substr($licenseId, 0, -33);
-        $item = new ReportImportDataItem($licenseId);
-        $item->setCustomText($licenseTextLiteral->getValue());
-      } else {
-        $item = new ReportImportDataItem($licenseId);
-        $item->setLicenseCandidate($licenseNameLiteral->getValue(),
-          $licenseTextLiteral->getValue(),
-          strpos($rawLicenseId, LicenseRef::SPDXREF_PREFIX),
-          ($seeAlsoLiteral != null) ? $seeAlsoLiteral->getValue() : ""
-        );
+        $isCustomText = true;
       }
+
+      $item = new ReportImportDataItem($licenseId);
+      if ($isCustomText) {
+        $item->setCustomText($licenseTextLiteral->getValue());
+      }
+      $item->setLicenseCandidate($licenseNameLiteral->getValue(),
+        $licenseTextLiteral->getValue(),
+        strpos($rawLicenseId, LicenseRef::SPDXREF_PREFIX),
+        ($seeAlsoLiteral != null) ? $seeAlsoLiteral->getValue() : ""
+      );
+
       return [$item];
     }
     return [];
-  }
-
-  private function stripLicenseRefPrefix($licenseId)
-  {
-    if (StringOperation::stringStartsWith($licenseId, LicenseRef::SPDXREF_PREFIX)) {
-      if (StringOperation::stringStartsWith($licenseId, LicenseRef::SPDXREF_PREFIX_FOSSOLOGY)) {
-        return urldecode(substr($licenseId, strlen(LicenseRef::SPDXREF_PREFIX_FOSSOLOGY)));
-      }
-      return urldecode(substr($licenseId, strlen(LicenseRef::SPDXREF_PREFIX)));
-    } else {
-      return urldecode($licenseId);
-    }
   }
 
   private function handleLicenseSet($license)

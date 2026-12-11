@@ -9,6 +9,9 @@ on:
     types:
       - published
 
+permissions:
+  contents: write # required to upload release assets
+
 env:
   DEBIAN_FRONTEND: noninteractive
 
@@ -18,11 +21,10 @@ jobs:
     strategy:
       matrix:
         os:
-          - 'debian:bullseye'
-          - 'debian:bookworm'
           - 'debian:trixie'
           - 'ubuntu:jammy'
           - 'ubuntu:noble'
+          - 'ubuntu:resolute'
 
     runs-on: ubuntu-latest
     container: ${{ matrix.os }}
@@ -63,7 +65,7 @@ jobs:
         rm -rf src/vendor
 
     - name: Get CMake
-      uses: lukka/get-cmake@v4.3.2
+      uses: lukka/get-cmake@v4.5.0
 
     - name: Fetch tags
       run: |
@@ -155,7 +157,7 @@ jobs:
           libjson-c-dev librpm-dev libboost-all-dev libxslt1-dev
 
       - name: Setup CMake
-        uses: lukka/get-cmake@v4.3.2
+        uses: lukka/get-cmake@v4.5.0
 
       - name: Build Nomossa
         run: |

@@ -39,7 +39,6 @@ use Monolog\Logger;
 
 include_once(__DIR__.'/../../../lib/php/Test/Agent/AgentTestMockHelper.php');
 include_once(__DIR__.'/SchedulerTestRunnerCli.php');
-include_once(__DIR__.'/SchedulerTestRunnerMock.php');
 
 /**
  * @class SchedulerTest
@@ -105,11 +104,6 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
    */
   private $runnerCli;
 
-  /** @var SchedulerTestRunnerMock $runnerMock
-   * Test runner
-   */
-  private $runnerMock;
-
   /**
    * @brief Setup test env
    */
@@ -128,11 +122,6 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
     $this->copyrightDao = new CopyrightDao($this->dbManager, $this->uploadDao);
     $this->treeDao = \Mockery::mock(TreeDao::class);
 
-    $agentDao = new AgentDao($this->dbManager, $logger);
-
-    $this->runnerMock = new SchedulerTestRunnerMock($this->dbManager, $agentDao,
-                        $this->clearingDao, $this->uploadDao, $this->clearingDecisionFilter,
-                        $this->treeDao, $this->copyrightDao);
     $this->runnerCli = new SchedulerTestRunnerCli($this->testDb);
   }
 
@@ -176,20 +165,20 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
   private function setUpTables()
   {
     $this->testDb->createPlainTables(array('upload','upload_reuse','uploadtree',
-      'uploadtree_a','license_ref','license_ref_bulk','clearing_decision',
+      'uploadtree_a','license_ref','license_ref_bulk','license_set_bulk','clearing_decision',
       'clearing_decision_event','clearing_event','license_file','highlight',
       'highlight_bulk','agent','pfile','ars_master','users','group_user_member',
-      'upload_clearing_license','report_info'),false);
+      'upload_clearing_license','report_info','job','jobqueue','jobdepends'),false);
     $this->testDb->createSequences(array('agent_agent_pk_seq','pfile_pfile_pk_seq',
       'upload_upload_pk_seq','nomos_ars_ars_pk_seq','license_file_fl_pk_seq',
       'license_ref_rf_pk_seq','license_ref_bulk_lrb_pk_seq',
       'clearing_decision_clearing_decision_pk_seq',
-      'clearing_event_clearing_event_pk_seq','report_info_pk_seq'),false);
+      'clearing_event_clearing_event_pk_seq','report_info_pk_seq','job_job_pk_seq','jobqueue_jq_pk_seq'),false);
     $this->testDb->createViews(array('license_file_ref'),false);
     $this->testDb->createConstraints(array('agent_pkey','pfile_pkey',
       'upload_pkey_idx','FileLicense_pkey','clearing_event_pkey'),false);
     $this->testDb->alterTables(array('agent','pfile','upload','ars_master',
-      'license_ref_bulk','license_ref','clearing_event','clearing_decision','license_file','highlight'),false);
+      'license_ref_bulk','license_set_bulk','license_ref','clearing_event','clearing_decision','license_file','highlight','job','jobqueue'),false);
     $this->testDb->createInheritedTables();
     $this->testDb->createInheritedArsTables(array('monk'));
 
@@ -226,18 +215,6 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
   {
     $bounds = $this->uploadDao->getParentItemBounds($uploadId);
     return $this->clearingDao->getFileClearingsFolder($bounds, $groupId);
-  }
-
-  /**
-   * @brief Call runnerReuserScanWithoutAnyUploadToCopyAndNoClearing()
-   * @test
-   * -# Setup an upload with no clearing decisions
-   * -# Run reuser on the empty upload with mock agent
-   * -# Check that no clearing decisions added by reuser
-   */
-  public function testReuserMockedScanWithoutAnyUploadToCopyAndNoClearing()
-  {
-    $this->runnerReuserScanWithoutAnyUploadToCopyAndNoClearing($this->runnerMock);
   }
 
   /**
@@ -309,17 +286,6 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
   /**
    * @brief Call runnerReuserScanWithoutAnyUploadToCopyAndAClearing()
    * @test
-   * -# Run reuser on the empty upload with agent mock
-   * -# Check that no clearing decisions added by reuser
-   */
-  public function testReuserMockedScanWithoutAnyUploadToCopyAndAClearing()
-  {
-    $this->runnerReuserScanWithoutAnyUploadToCopyAndAClearing($this->runnerMock);
-  }
-
-  /**
-   * @brief Call runnerReuserScanWithoutAnyUploadToCopyAndAClearing()
-   * @test
    * -# Run reuser on the empty upload with scheduler cli
    * -# Check that no clearing decisions added by reuser
    */
@@ -350,21 +316,6 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
     assertThat($decisions, is(emptyArray()));
 
     $this->rmRepo();
-  }
-
-  /**
-   * @brief Call runnerReuserScanWithALocalClearing()
-   * @test
-   * -# Create an upload with clearing decisions on files
-   * -# Run reuser on the upload new upload with mock agent
-   * -# Check if clearing decisions are added
-   * -# Check if the clearing decisions have new ids
-   * -# Check the clearing type and scope are retained
-   * -# Check the upload tree id of the clearing decision
-   */
-  public function testReuserMockedScanWithALocalClearing()
-  {
-    $this->runnerReuserScanWithALocalClearing($this->runnerMock,1);
   }
 
   /**
@@ -429,21 +380,6 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
       equalTo($potentiallyReusableClearing->getUploadTreeId() + $reusingUploadItemShift));
 
     $this->rmRepo();
-  }
-
-  /**
-   * @brief Call runnerReuserScanWithARepoClearing()
-   * @test
-   * -# Create an upload with license clearing done
-   * -# Run reuser with mock agent
-   * -# Check if new upload has clearings
-   * -# Reuser should have not created a new clearing decision and reuse them
-   * -# Decision types and scopes are same
-   * -# Reuser should have not created a correct local event history
-   */
-  public function testReuserMockedScanWithARepoClearing()
-  {
-    $this->runnerReuserScanWithARepoClearing($this->runnerMock);
   }
 
   /**
@@ -526,22 +462,6 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
     }
 
     $this->rmRepo();
-  }
-
-  /**
-   * @brief Call runnerReuserScanWithARepoClearingEnhanced()
-   * @test
-   * -# Create an upload with license clearing done
-   * -# Create an upload with files with small difference
-   * -# Run reuser with mock agent
-   * -# Check if new upload has clearings
-   * -# Reuser should have not created a new clearing decision and reuse them
-   * -# Decision types and scopes are same
-   * -# Reuser should have not created a correct local event history
-   */
-  public function testReuserRealScanWithARepoClearingEnhanced()
-  {
-    $this->runnerReuserScanWithARepoClearingEnhanced($this->runnerMock);
   }
 
   /**
@@ -762,5 +682,51 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
         throw new \InvalidArgumentException("Reuser: Invalid reuse selection format: '$malformedValue' (expected format: 'uploadId,groupId')");
       }
     }
+  }
+
+  /** @group Functional */
+  public function testReuserRealBulkReuseShouldScheduleMonkBulk()
+  {
+    $this->setUpTables();
+    $this->setUpRepo();
+
+    $licenseRef1 = $this->licenseDao->getLicenseByShortName("SPL-1.0")->getRef();
+    $licId1 = $licenseRef1->getId();
+
+    $agentBulk = 6;
+    $pfile = 4;
+    $jobId = 16;
+    $otherJob = 333;
+    $groupId = 2;
+
+    $this->dbManager->queryOnce("DELETE FROM license_file");
+    $this->dbManager->queryOnce("INSERT INTO license_file (fl_pk,rf_fk,pfile_fk,agent_fk) VALUES(12222,$licId1,$pfile,$agentBulk)");
+    $this->dbManager->queryOnce("INSERT INTO highlight (fl_fk,start,len) VALUES(12222,12,3)");
+    $this->dbManager->queryOnce("INSERT INTO jobqueue (jq_pk, jq_job_fk, jq_type, jq_args, jq_starttime, jq_endtime, jq_endtext, jq_end_bits, jq_schedinfo, jq_itemsprocessed, jq_log, jq_runonpfile, jq_host, jq_cmd_args)"
+            . " VALUES ($jobId, 2, 'reuser', '123456', '2014-08-07 09:57:27.718312+00', NULL, '', 0, NULL, 6, NULL, NULL, NULL, NULL)");
+
+    $this->dbManager->queryOnce("INSERT INTO jobqueue (jq_pk, jq_job_fk, jq_type, jq_args, jq_starttime, jq_endtime, jq_endtext, jq_end_bits, jq_schedinfo, jq_itemsprocessed, jq_log, jq_runonpfile, jq_host, jq_cmd_args)"
+            . " VALUES ($jobId-1, $otherJob, 'monkbulk', '123456', '2014-08-07 09:22:22.718312+00', NULL, '', 0, NULL, 6, NULL, NULL, NULL, NULL)");
+    $this->dbManager->queryOnce("INSERT INTO job (job_pk, job_queued, job_priority, job_upload_fk, job_user_fk, job_group_fk)"
+            . " VALUES ($otherJob, '2014-08-07 09:22:22.718312+00', 0, 1, 2, $groupId)");
+
+    $this->dbManager->queryOnce("INSERT INTO license_ref_bulk (lrb_pk, user_fk, group_fk, rf_text, upload_fk, uploadtree_fk) VALUES (123456, 2, $groupId, 'foo bar', 1, 1)");
+    $this->dbManager->queryOnce("INSERT INTO license_set_bulk (lrb_fk, rf_fk, removing) VALUES (123456, $licId1, 'f')");
+
+    $this->dbManager->queryOnce("INSERT INTO upload_reuse (upload_fk, reused_upload_fk, group_fk, reused_group_fk, reuse_mode)"
+            . " VALUES (2, 1, $groupId, $groupId, 8)");
+
+    list($success,$output,$retCode) = $this->runnerCli->run($uploadId=2, $userId=2, $groupId);
+
+    $this->assertTrue($success, 'cannot run runner');
+    $this->assertEquals($retCode, 0, 'reuser failed: '.$output);
+
+    $monkbulkRows = $this->dbManager->getRows("SELECT * FROM jobqueue WHERE jq_type = 'monkbulk' AND jq_pk != $jobId-1");
+    $this->assertCount(1, $monkbulkRows);
+
+    $deciderRows = $this->dbManager->getRows("SELECT * FROM jobqueue WHERE jq_type = 'deciderjob'");
+    $this->assertCount(1, $deciderRows);
+
+    $this->rmRepo();
   }
 }

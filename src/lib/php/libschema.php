@@ -326,6 +326,15 @@ class fo_libschema
             $rename = $column . '_old';
             $sql = "ALTER TABLE \"$table\" RENAME COLUMN \"$column\" TO \"$rename\"";
             $this->applyOrEchoOnce($sql);
+            // Check constraints on the renamed column
+            $constraints_on_column = DB_ColumnConstraints($table, $rename);
+            if (!empty($constraints_on_column)) {
+              // Drop constraints on the renamed column
+              foreach ($constraints_on_column as $conname) {
+                $sql = "ALTER TABLE \"$table\" DROP CONSTRAINT \"$conname\"";
+                $this->applyOrEchoOnce($sql);
+              }
+            }
           }
 
           $sql = $modification['ADD'];
@@ -370,6 +379,7 @@ class fo_libschema
     $newViews = !array_key_exists('VIEW', $this->currSchema);
     foreach ($this->schema['VIEW'] as $name => $sql) {
       if (empty($name) || (!$newViews &&
+          array_key_exists($name, $this->currSchema['VIEW']) &&
           $this->currSchema['VIEW'][$name] == $sql)) {
         continue;
       }
@@ -625,7 +635,9 @@ class fo_libschema
     udt_name AS type, character_maximum_length AS modifier,
     CASE is_nullable WHEN 'YES' THEN false WHEN 'NO' THEN true END AS \"notnull\",
     column_default AS \"default\",
-    col_description(table_name::regclass, ordinal_position) AS description
+    col_description(table_name::regclass, ordinal_position) AS description,
+    (SELECT attinhcount FROM pg_attribute
+      WHERE attrelid = table_name::regclass AND attname = column_name) AS inhcount
   FROM information_schema.columns
   WHERE table_schema = 'public'
   ORDER BY table_name, ordinal_position;";
@@ -635,7 +647,9 @@ class fo_libschema
     while ($R = $this->dbman->fetchArray($result)) {
       $Table = $R['table'];
       $Column = $R['column_name'];
-      if (array_key_exists($Table, $this->currSchema['INHERITS'])) {
+      /* Skip only columns inherited from the parent. Local columns of a child
+       * table must be known, else applyTables() rebuilds them on every run. */
+      if (array_key_exists($Table, $this->currSchema['INHERITS']) && $R['inhcount'] > 0) {
         $this->currSchema['TABLEID'][$Table][$R['ordinal']] = $Column;
         continue;
       }
@@ -1009,7 +1023,6 @@ class fo_libschema
     fclose($fout);
     return false;
   }
-
 
   /**
    * \brief Create any required DB functions.

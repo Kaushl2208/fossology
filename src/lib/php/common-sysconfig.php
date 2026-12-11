@@ -25,6 +25,26 @@ define("CONFIG_TYPE_PASSWORD", 4);
 define("CONFIG_TYPE_DROP", 5);
 /** Checkbox type config */
 define("CONFIG_TYPE_BOOL", 6);
+/** Multi-select checkbox (checklist) type config */
+define("CONFIG_TYPE_CHECKLIST", 7);
+
+
+/**
+ * Resolve simple $VAR and ${VAR} placeholders against already-known values.
+ *
+ * @param string $value The raw config value.
+ * @param array $scope Previously resolved values.
+ * @return string
+ */
+if (!function_exists('resolve_sysconfig_value')) {
+  function resolve_sysconfig_value($value, array $scope)
+  {
+    return preg_replace_callback('/\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})/', static function ($matches) use ($scope) {
+      $name = !empty($matches[1]) ? $matches[1] : $matches[2];
+      return array_key_exists($name, $scope) ? $scope[$name] : $matches[0];
+    }, $value);
+  }
+}
 
 
 /**
@@ -87,16 +107,18 @@ function get_pg_conn($sysconfdir, &$SysConf, $exitOnDbFail=true)
   /*************  Parse VERSION *******************/
   $versionFile = "{$sysconfdir}/VERSION";
   $versionConf = parse_ini_file($versionFile, true);
+  $resolvedValues = array();
 
-  /* Add this file contents to $SysConf, then destroy $VersionConf
-   * This file can define its own groups and is eval'd.
+  /* Add this file contents to $SysConf, then destroy $VersionConf.
+   * This file can define its own groups and uses simple placeholder expansion.
    */
   foreach ($versionConf as $groupName => $groupArray) {
     foreach ($groupArray as $var => $assign) {
-      $toeval = "\$$var = \"$assign\";";
-      eval($toeval);
-      $SysConf[$groupName][$var] = ${$var};
-      $GLOBALS[$var] = ${$var};
+      $resolvedValue = resolve_sysconfig_value($assign, $resolvedValues);
+      $resolvedValues[$var] = $resolvedValue;
+      $SysConf[$groupName][$var] = $resolvedValue;
+      ${$var} = $resolvedValue;
+      $GLOBALS[$var] = $resolvedValue;
     }
   }
   unset($versionConf);
@@ -285,6 +307,42 @@ function Populate_sysconfig()
   $valueArray[$variable] = array("'$variable'", "''", "'$prompt'",
     strval(CONFIG_TYPE_TEXT), "'OauthSupport'", "16", "'$oidcDesc'", "null", "null");
 
+  $variable = "OidcM2MAppId";
+  $oidcPrompt = _('OIDC M2M Client Id');
+  $oidcDesc = _('e.g. "e0ec21b9f4b21adc76f185962b52bdfc13af134a"<br>Client ID generated while registering the M2M application.');
+  $valueArray[$variable] = array("'$variable'", "null", "'$oidcPrompt'",
+    strval(CONFIG_TYPE_TEXT), "'OauthM2M'", "1", "'$oidcDesc'", "null", "null");
+
+  $variable = "OidcM2MSecret";
+  $oidcPrompt = _('OIDC M2M Secret');
+  $oidcDesc = _('e.g. "cf13476f185b9f4b2e0ec962b52211adbdfc13aa"<br>Secret generated while registering the M2M application.');
+  $valueArray[$variable] = array("'$variable'", "null", "'$oidcPrompt'",
+    strval(CONFIG_TYPE_PASSWORD), "'OauthM2M'", "2", "'$oidcDesc'", "null", "null");
+
+  $variable = "OidcM2MScope";
+  $oidcPrompt = _('OIDC M2M Scope');
+  $oidcDesc = _('Scope used for the client_credentials grant with LicenseDB.');
+  $valueArray[$variable] = array("'$variable'", "''", "'$oidcPrompt'",
+    strval(CONFIG_TYPE_TEXT), "'OauthM2M'", "3", "'$oidcDesc'", "null", "null");
+
+  $variable = "OidcM2MAuthorizeURL";
+  $oidcPrompt = _('OIDC M2M Authorize URL');
+  $oidcDesc = _('URL for the M2M OAuth2 authorization endpoint.');
+  $valueArray[$variable] = array("'$variable'", "null", "'$oidcPrompt'",
+    strval(CONFIG_TYPE_TEXT), "'OauthM2M'", "4", "'$oidcDesc'", "null", "null");
+
+  $variable = "OidcM2MAccessTokenURL";
+  $oidcPrompt = _('OIDC M2M Access Token URL');
+  $oidcDesc = _('URL for the M2M OAuth2 access token endpoint.');
+  $valueArray[$variable] = array("'$variable'", "null", "'$oidcPrompt'",
+    strval(CONFIG_TYPE_TEXT), "'OauthM2M'", "5", "'$oidcDesc'", "null", "null");
+
+  $variable = "OidcM2MResourceOwnerURL";
+  $oidcPrompt = _('OIDC M2M User Info URL(required for provider initialisation)');
+  $oidcDesc = _('e.g. "http://oauth.com/userinfo.oauth2"<br>URL for M2M OAuth2 user info endpoint.');
+  $valueArray[$variable] = array("'$variable'", "null", "'$oidcPrompt'",
+    strval(CONFIG_TYPE_TEXT), "'OauthM2M'", "6", "'$oidcDesc'", "null", "null");
+
   /*  Banner Message */
   $variable = "BannerMsg";
   $bannerMsgPrompt = _('Banner message');
@@ -416,6 +474,20 @@ function Populate_sysconfig()
   $osselotFallbackDesc = _('Fallback domain used when primary domain fails (e.g., osselot.org).');
   $valueArray[$variable] = array("'$variable'", "'osselot.org'", "'$osselotFallbackPrompt'",
     strval(CONFIG_TYPE_TEXT), "'OSSelot'", "4", "'$osselotFallbackDesc'", "'$osselotFallbackValid'", "null");
+
+  /* Reuser */
+  $variable = "ReuserAutoDetect";
+  $prompt = _("Enable Auto Select for Reuse");
+  $desc = _("When enabled, automatically detects and suggests the best matching upload for reuse when selecting a folder to search.");
+  $valueArray[$variable] = array("'$variable'", "'true'", "'$prompt'",
+    strval(CONFIG_TYPE_BOOL), "'Reuser'", "1", "'$desc'", "'check_boolean'", "null");
+
+  $variable = "ReuserSearchStatus";
+  $prompt = _("Upload Statuses for Auto Detect");
+  $desc = _("Select which upload clearing statuses to search for auto-detect.");
+  $valueArray[$variable] = array("'$variable'", "'3'", "'$prompt'",
+    strval(CONFIG_TYPE_CHECKLIST), "'Reuser'", "2", "'$desc'", "null",
+    "'Open{1}|In Progress{2}|Closed{3}|Rejected{4}'");
 
   /*  "Upload from server"-configuration  */
   $variable = "UploadFromServerWhitelist";
@@ -569,9 +641,10 @@ function Populate_sysconfig()
 
   $variable = "LicenseTypes";
   $licenseTypeTitle = _("License Types");
-  $contextValue = "Permissive, Strong Copyleft, Weak Copyleft";
   $licenseTypeDesc = _("add comma (,) separated different license types");
-  $valueArray[$variable] = array("'$variable'", "'$contextValue'", "'$licenseTypeTitle'",
+  $valueArray[$variable] = array("'$variable'",
+    "'Permissive, Strong Copyleft, Weak Copyleft, Network Copyleft, Public Domain, Non-commercial, Source Available, Font, Data, Exception, Unknown'",
+    "'$licenseTypeTitle'",
     strval(CONFIG_TYPE_TEXT), "'LICENSE'", "1", "'$licenseTypeDesc'", "null", "null");
 
   /* SoftwareHeritage agent config */
@@ -658,6 +731,13 @@ function Populate_sysconfig()
   $mimeTypeDesc = _("Add comma (,) separated folder patterns to exclude from unpacking");
   $valueArray[$variable] = array("'$variable'", "null", "'$mimeTypeToSkip'",
     strval(CONFIG_TYPE_TEXT), "'Skip'", "1", "'$mimeTypeDesc'", "null", "null");
+
+  /* kotoba Agent */
+  $variable = "KotobaDelimiters";
+  $prompt = _('Kotoba Agent Delimiters');
+  $desc = _('Comma-separated list of additional delimiter characters for kotoba agent. Space, comma, tab, newline, carriage return, and form feed are always included as delimiters. Leave empty to use only the default delimiters. Example: "#,^,%,*" to add special characters');
+  $valueArray[$variable] = array("'$variable'", "null", "'$prompt'",
+    strval(CONFIG_TYPE_TEXT), "'Kotoba'", "1", "'$desc'", "null", "null");
 
   /* Doing all the rows as a single insert will fail if any row is a dupe.
    So insert each one individually so that new variables get added.
@@ -824,18 +904,19 @@ function is_available($url, $timeout = 2, $tries = 2)
   $proxyStmts = "";
   if (array_key_exists('http_proxy', $SysConf['FOSSOLOGY']) &&
     $SysConf['FOSSOLOGY']['http_proxy']) {
-    $proxyStmts .= "export http_proxy={$SysConf['FOSSOLOGY']['http_proxy']};";
+    $proxyStmts .= "export http_proxy=" . escapeshellarg($SysConf['FOSSOLOGY']['http_proxy']) . ";";
   }
   if (array_key_exists('https_proxy', $SysConf['FOSSOLOGY']) &&
     $SysConf['FOSSOLOGY']['https_proxy']) {
-    $proxyStmts .= "export https_proxy={$SysConf['FOSSOLOGY']['https_proxy']};";
+    $proxyStmts .= "export https_proxy=" . escapeshellarg($SysConf['FOSSOLOGY']['https_proxy']) . ";";
   }
   if (array_key_exists('ftp_proxy', $SysConf['FOSSOLOGY']) &&
     $SysConf['FOSSOLOGY']['ftp_proxy']) {
-    $proxyStmts .= "export ftp_proxy={$SysConf['FOSSOLOGY']['ftp_proxy']};";
+    $proxyStmts .= "export ftp_proxy=" . escapeshellarg($SysConf['FOSSOLOGY']['ftp_proxy']) . ";";
   }
 
-  $commands = "$proxyStmts wget --spider '$url' --tries=$tries --timeout=$timeout";
+  $commands = $proxyStmts . "wget --spider " . escapeshellarg($url) .
+    " --tries=" . (int) $tries . " --timeout=" . (int) $timeout;
   system($commands, $return_var);
   if (0 == $return_var) {
     return 1;

@@ -24,11 +24,17 @@ from FoScanner.Packages import Packages
 from FoScanner.RepoSetup import RepoSetup
 from FoScanner.Scanners import (Scanners, ScanResult)
 from FoScanner.SpdxReport import SpdxReport
+from FoScanner.Spdx3Report import Spdx3Report
+from FoScanner.DashboardReport import DashboardReport
 from FoScanner.Utils import (
   validate_keyword_conf_file, copy_keyword_file_to_destination
 )
 from ScanDeps.Downloader import Downloader
-from ScanDeps.Parsers import Parser, PythonParser, NPMParser
+from ScanDeps.Parsers import (Parser, PythonParser, NPMParser,
+                               ComposerParser, MavenParser, GoParser,
+                               GitHubParser)
+
+SPDX3_FORMATS = (ReportFormat.SPDX3_JSON, ReportFormat.SPDX3_TTL, ReportFormat.SPDX3_RDF)
 
 
 def get_api_config() -> ApiConfig:
@@ -77,6 +83,7 @@ def get_allow_list(path: str = '') -> dict:
 
   :param path: path to allowlist file. Default=''
   :return: allowlist dictionary
+
   """
   file_name = 'allowlist.json'
   if not path:
@@ -303,7 +310,10 @@ def bom_report(
     scanner: Scanners, format_results: FormatResult
 ) -> int:
   """
-  Run scanners and print results as an SBOM.
+  Run scanners and generate a report.
+
+  Handles all SPDX formats (2.3 and 3.0) via a single entry point.
+  The report class and file name are selected based on report_format.
 
   :param cli_options: CLI options
   :param result_dir: Result directory location
@@ -312,13 +322,19 @@ def bom_report(
   :param format_results: FormatResult object
   :return: Program's return value
   """
-  report_obj = SpdxReport(cli_options, scanner)
+  
+  if cli_options.report_format in SPDX3_FORMATS:
+    report_obj = Spdx3Report(cli_options, scanner)
+  else:
+    report_obj = SpdxReport(cli_options, scanner)
+
   return_val = perform_scans(
     cli_options, format_results, result_dir, return_val, scanner
   )
   logging.info("Finalizing reports...")
   report_obj.finalize_document()
 
+  # Pick file name based on format
   report_name = f"{result_dir}/sbom_"
   if cli_options.report_format == ReportFormat.SPDX_JSON:
     report_name += "spdx.json"
@@ -328,6 +344,12 @@ def bom_report(
     report_name += "spdx.spdx"
   elif cli_options.report_format == ReportFormat.SPDX_YAML:
     report_name += "spdx.yaml"
+  elif cli_options.report_format == ReportFormat.SPDX3_JSON:
+    report_name += "spdx3.jsonld"
+  elif cli_options.report_format == ReportFormat.SPDX3_TTL:
+    report_name += "spdx3.ttl"
+  elif cli_options.report_format == ReportFormat.SPDX3_RDF:
+    report_name += "spdx3.rdf"
 
   logging.info(f"Validating and writing report to file {report_name}...")
   try:
@@ -403,6 +425,22 @@ def main(parsed_args):
       npm_parser = NPMParser()
       npm_parser.parse_components(cli_options.parser)
 
+    if cli_options.parser.php_components:
+      composer_parser = ComposerParser()
+      composer_parser.parse_components(cli_options.parser)
+
+    if cli_options.parser.maven_components:
+      maven_parser = MavenParser()
+      maven_parser.parse_components(cli_options.parser)
+
+    if cli_options.parser.golang_components:
+      go_parser = GoParser()
+      go_parser.parse_components(cli_options.parser)
+
+    if cli_options.parser.github_components:
+      github_parser = GitHubParser()
+      github_parser.parse_components(cli_options.parser)
+
     if cli_options.parser.unsupported_components:
       for comp in cli_options.parser.unsupported_components:
         logging.warning(
@@ -410,14 +448,31 @@ def main(parsed_args):
           "Package will not be downloaded."
         )
 
-    scan_packages.dependencies = cli_options.parser.parsed_components
-
+    downloader = Downloader()
     try:
-      downloader = Downloader()
       downloader.download_concurrently(cli_options.parser)
     except Exception as e:
       logging.error(
         f"Something went wrong while downloading the dependencies: {e}")
+    try:
+      downloader.download_debian_sources(cli_options.parser)
+    except Exception as e:
+      logging.error(
+        f"Something went wrong while downloading Debian sources: {e}")
+
+    scan_packages.dependencies = {}
+    scan_packages.unscanned_dependencies = {}
+    for purl, component in cli_options.parser.parsed_components.items():
+      if component.get('base_dir') is None:
+        logging.warning(f"Not scanning {purl}: no source was downloaded.")
+        scan_packages.unscanned_dependencies[purl] = component
+      else:
+        scan_packages.dependencies[purl] = component
+    if scan_packages.unscanned_dependencies:
+      logging.warning(
+        f"{len(scan_packages.unscanned_dependencies)} of "
+        f"{len(cli_options.parser.parsed_components)} dependencies were not "
+        "scanned; they are listed as not scanned in the reports.")
 
   if cli_options.scan_dir:
     cli_options.diff_dir = cli_options.dir_path
@@ -447,6 +502,18 @@ def main(parsed_args):
       cli_options, result_dir, return_val, scanner,
       format_results
     )
+
+  # Generate compliance dashboard
+  try:
+    logging.info("Generating compliance dashboard...")
+    dashboard = DashboardReport(cli_options, scanner)
+    dashboard.finalize_document()
+    dashboard_file = f"{result_dir}/dashboard.md"
+    dashboard.write_report(dashboard_file)
+    logging.info("Dashboard generated successfully.")
+  except Exception as exc:
+    logging.critical(f"Dashboard generation failed: {exc}")
+
   return return_val
 
 

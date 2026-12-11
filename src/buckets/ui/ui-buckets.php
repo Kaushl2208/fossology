@@ -177,7 +177,7 @@ class ui_buckets extends FO_Plugin
     if (pg_num_rows($result) < 1)
     {
       pg_free_result($result);
-      $text = _("Invalid URL, nonexistant item");
+      $text = _("Invalid URL, nonexistent item");
       return "<h2>$text $Uploadtree_pk</h2>";
     }
     $row = pg_fetch_assoc($result);
@@ -583,7 +583,8 @@ return;
     if ($Cached){
       $text = _("cached");
       $text1 = _("Update");
-      echo " <i>$text</i>   <a href=\"$_SERVER[REQUEST_URI]&updcache=1\"> $text1 </a>";
+      $updateUri = $_SERVER['REQUEST_URI'] . '&updcache=1';
+      $V .= " <i>$text</i>   <a href=\"" . htmlspecialchars($updateUri, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "\"> $text1 </a>";
     }
     else if ($Time > 0.5)
     {

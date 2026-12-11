@@ -8,6 +8,7 @@
 
 namespace Fossology\Lib\Dao;
 
+use Fossology\Lib\Data\Report\CycloneDxSettings;
 use Fossology\Lib\Data\Tree\Item;
 use Fossology\Lib\Data\Tree\ItemTreeBounds;
 use Fossology\Lib\Data\Upload\Upload;
@@ -31,6 +32,7 @@ class UploadDao
   const REUSE_MAIN = 4;
   const REUSE_CONF = 16;
   const REUSE_COPYRIGHT = 128;
+  const REUSE_BULK = 8;
   const UNIFIED_REPORT_HEADINGS = array(
     "assessment" => array("Assessment Summary" => true),
     "compliancetasks" => array("Required license compliance tasks" => true),
@@ -312,7 +314,7 @@ class UploadDao
    */
   public function getAssigneeDate(int $uploadId): ?string
   {
-    $sql = "SELECT event_ts FROM upload_events WHERE upload_fk = $1 " .
+    $sql = "SELECT MIN(event_ts) as event_ts FROM upload_events WHERE upload_fk = $1 " .
       "AND event_type = " . UploadEvents::ASSIGNEE_EVENT;
     $row = $this->dbManager->getSingleRow($sql, [$uploadId], __METHOD__);
     if (empty($row) || empty($row["event_ts"])) {
@@ -329,7 +331,7 @@ class UploadDao
    */
   public function getClosedDate(int $uploadId): ?string
   {
-    $sql = "SELECT event_ts FROM upload_events WHERE upload_fk = $1 " .
+    $sql = "SELECT MAX(event_ts) as event_ts FROM upload_events WHERE upload_fk = $1 " .
       "AND event_type = " . UploadEvents::UPLOAD_CLOSED_EVENT;
     $row = $this->dbManager->getSingleRow($sql, [$uploadId], __METHOD__);
     if (empty($row) || empty($row["event_ts"])) {
@@ -344,24 +346,64 @@ class UploadDao
    * @return array with duration and durationSort when upload was closed
    *                   or rejected.
    */
-  public function getClearingDuration(int $uploadId): ?array
+  public function getClearingDuration(int $uploadId): array
   {
-    $duration = "NA";
-    $assignDate = $this->getAssigneeDate($uploadId);
-    $closingDate = $this->getClosedDate($uploadId);
-    $durationSort = 0;
-    if ($assignDate != null && $closingDate != null) {
-      try {
-        $closingDate = new DateTime($closingDate);
-        $assignDate = new DateTime($assignDate);
-        if ($assignDate < $closingDate) {
-          $duration = HumanDuration($closingDate->diff($assignDate));
-          $durationSort = $closingDate->getTimestamp() - $assignDate->getTimestamp();
-        }
-      } catch (Exception $_) {
-      }
+    $batch = $this->getClearingDurationsBatch(array($uploadId));
+    return $batch[$uploadId] ?? ['NA', 0];
+  }
+
+  /**
+   * Get clearing durations for a list of uploads.
+   * @param int[] $uploadIds
+   * @return array Map of upload_pk => array(duration, durationSort)
+   */
+  public function getClearingDurationsBatch(array $uploadIds): array
+  {
+    if (empty($uploadIds)) {
+      return array();
     }
-    return array($duration, $durationSort);
+
+    $uploadIds = array_unique(array_filter($uploadIds));
+    if (empty($uploadIds)) {
+      return array();
+    }
+
+    $results = array();
+    foreach ($uploadIds as $id) {
+      $results[(int)$id] = array("NA", 0);
+    }
+
+    $uploadIdsStr = '{' . implode(',', array_map('intval', $uploadIds)) . '}';
+
+    $sql = "SELECT upload_fk, " .
+           "MIN(CASE WHEN event_type = $2 THEN event_ts END) as assignee_ts, " .
+           "MAX(CASE WHEN event_type = $3 THEN event_ts END) as closed_ts " .
+           "FROM upload_events " .
+           "WHERE upload_fk = ANY($1::int[]) AND event_type IN ($2, $3) " .
+           "GROUP BY upload_fk";
+
+    $rows = $this->dbManager->getRows($sql, array($uploadIdsStr, UploadEvents::ASSIGNEE_EVENT, UploadEvents::UPLOAD_CLOSED_EVENT), __METHOD__);
+
+    foreach ($rows as $row) {
+      $id = (int)$row['upload_fk'];
+      $duration = "NA";
+      $durationSort = 0;
+
+      if (!empty($row['assignee_ts']) && !empty($row['closed_ts'])) {
+        try {
+          $assignDate = new DateTime($row['assignee_ts']);
+          $closingDate = new DateTime($row['closed_ts']);
+          if ($assignDate < $closingDate) {
+            $duration = HumanDuration($closingDate->diff($assignDate));
+            $durationSort = $closingDate->getTimestamp() - $assignDate->getTimestamp();
+          }
+        } catch (\Exception $_) {
+        }
+      }
+      $results[$id] = array($duration, $durationSort);
+    }
+
+    return $results;
   }
   /**
    * \brief Get the uploadtree table name for this upload_pk
@@ -819,8 +861,10 @@ ORDER BY lft asc
     if (empty($row)) {
       $this->dbManager->begin();
       $stmt = __METHOD__.'ifempty';
-      $sql = "INSERT INTO report_info (upload_fk) VALUES ($1) RETURNING *";
-      $row = $this->dbManager->getSingleRow($sql, array($uploadId), $stmt);
+      $userSPDXDefaults = $this->getUserSPDXDefaultsForUpload($uploadId);
+      $userCycloneDxDefaults = $this->getUserCycloneDxDefaultsForUpload($uploadId)->toReportInfo();
+      $sql = "INSERT INTO report_info (upload_fk, ri_spdx_selection, ri_cyclonedx_selection) VALUES ($1, $2, $3) RETURNING *";
+      $row = $this->dbManager->getSingleRow($sql, array($uploadId, $userSPDXDefaults, $userCycloneDxDefaults), $stmt);
       $this->dbManager->commit();
     }
     return $row;
@@ -866,6 +910,43 @@ ORDER BY lft asc
   }
 
   /**
+   * @brief CycloneDX defaults of the upload owner
+   * @param int $uploadId
+   * @return CycloneDxSettings
+   */
+  private function getUserCycloneDxDefaultsForUpload($uploadId)
+  {
+    $sql = "SELECT user_fk FROM upload WHERE upload_pk = $1";
+    $owner = $this->dbManager->getSingleRow($sql, array($uploadId),
+      __METHOD__ . '.owner');
+    if (empty($owner['user_fk'])) {
+      return new CycloneDxSettings();
+    }
+    $sql = "SELECT cyclonedx_settings FROM users WHERE user_pk = $1";
+    $row = $this->dbManager->getSingleRow($sql, array($owner['user_fk']),
+      __METHOD__ . '.settings');
+    return CycloneDxSettings::fromUserSettings(
+      empty($row) ? null : $row['cyclonedx_settings']);
+  }
+
+  /**
+   * @brief CycloneDX settings of an upload
+   *
+   * Uploads that have no per-upload settings stored yet (created before the
+   * column existed) use the upload owner's defaults.
+   * @param int $uploadId
+   * @return CycloneDxSettings
+   */
+  public function getCyclonedxSettings($uploadId)
+  {
+    $sql = "SELECT ri_cyclonedx_selection FROM report_info WHERE upload_fk = $1";
+    $row = $this->dbManager->getSingleRow($sql, array($uploadId), __METHOD__);
+    $settings = empty($row) ? null :
+      CycloneDxSettings::fromReportInfo($row['ri_cyclonedx_selection']);
+    return $settings ?? $this->getUserCycloneDxDefaultsForUpload($uploadId);
+  }
+
+  /**
    * @brief Update report info for upload
    * @param int $uploadId  Upload ID to update
    * @param string $column Column to update
@@ -903,12 +984,50 @@ ORDER BY lft asc
       $value = json_encode($oldValues);
     } elseif ($column === "ri_globaldecision") {
       $value = filter_var($value, FILTER_VALIDATE_BOOL);
+    } elseif ($column === "ri_cyclonedx_selection") {
+      $value = $this->mergeCyclonedxSettings($uploadId, $value);
     }
 
     $sql = "UPDATE report_info SET $column = $2 WHERE upload_fk = $1;";
     $stmt = __METHOD__ . "updateReportInfo" . $column;
     $this->dbManager->getSingleRow($sql, [$uploadId, $value], $stmt);
     return true;
+  }
+
+  /**
+   * @brief Apply a partial CycloneDX settings update to an upload's settings
+   * @param int $uploadId
+   * @param string|array $value JSON object or array with any of the keys of
+   *        CycloneDxSettings::toReportInfo()
+   * @return string New value of ri_cyclonedx_selection
+   * @throws \UnexpectedValueException On unknown keys or invalid values
+   */
+  private function mergeCyclonedxSettings($uploadId, $value)
+  {
+    $changes = is_array($value) ? $value : json_decode((string) $value, true);
+    if (!is_array($changes)) {
+      throw new \UnexpectedValueException("CycloneDX settings must be a JSON object");
+    }
+    $merged = json_decode($this->getCyclonedxSettings($uploadId)->toReportInfo(), true);
+    foreach ($changes as $key => $newValue) {
+      if (!array_key_exists($key, $merged)) {
+        throw new \UnexpectedValueException("Unknown CycloneDX setting '$key'");
+      }
+      if (is_bool($merged[$key])) {
+        $newValue = filter_var($newValue, FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE);
+        if ($newValue === null) {
+          throw new \UnexpectedValueException("CycloneDX setting '$key' must be a boolean");
+        }
+      }
+      $merged[$key] = $newValue;
+    }
+    if (CycloneDxSettings::normaliseNamespace((string) $merged['tagNamespace']) === null) {
+      throw new \UnexpectedValueException("Invalid CycloneDX tag namespace");
+    }
+    if (CycloneDxSettings::normaliseSpecVersion((string) $merged['specVersion']) === null) {
+      throw new \UnexpectedValueException("Unsupported CycloneDX spec version");
+    }
+    return CycloneDxSettings::fromReportInfo(json_encode($merged))->toReportInfo();
   }
 
   /* @param int $uploadId
@@ -926,8 +1045,9 @@ ORDER BY lft asc
       }
       $stmt = __METHOD__ . 'ifempty';
       $userSPDXDefaults = $this->getUserSPDXDefaultsForUpload($uploadId);
-      $sql = "INSERT INTO report_info (upload_fk, ri_globaldecision, ri_spdx_selection) VALUES ($1, $2, $3) RETURNING ri_globaldecision";
-      $row = $this->dbManager->getSingleRow($sql, array($uploadId, $setGlobal, $userSPDXDefaults), $stmt);
+      $userCycloneDxDefaults = $this->getUserCycloneDxDefaultsForUpload($uploadId)->toReportInfo();
+      $sql = "INSERT INTO report_info (upload_fk, ri_globaldecision, ri_spdx_selection, ri_cyclonedx_selection) VALUES ($1, $2, $3, $4) RETURNING ri_globaldecision";
+      $row = $this->dbManager->getSingleRow($sql, array($uploadId, $setGlobal, $userSPDXDefaults, $userCycloneDxDefaults), $stmt);
 
     }
 

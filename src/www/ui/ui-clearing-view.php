@@ -247,6 +247,7 @@ class ClearingView extends FO_Plugin
     $this->vars['baseuri'] = $baseUri;
     $this->vars['uri'] = $baseUri . "?mod=" . $this->Name . Traceback_parm_keep(array('upload', 'folder'));
     $this->vars['bulkHistoryHighlightUri'] = $this->vars['uri'];
+    $this->vars['kotobaHistoryHighlightUri'] = $this->vars['uri'];
     $this->vars['optionName'] = "skipFile";
     $this->vars['formName'] = "uiClearingForm";
     $this->vars['ajaxAction'] = "setNextPrev";
@@ -309,6 +310,11 @@ class ClearingView extends FO_Plugin
       $selectedClearingScope = $clearingDecisions[0]->getScope();
     }
     $bulkHistory = $this->clearingDao->getBulkHistory($itemTreeBounds, $groupId);
+    $hasKotobaFindings = $this->clearingDao->hasKotobaFindings($itemTreeBounds, $groupId);
+    $kotobaHistory = array();
+    if ($hasKotobaFindings) {
+      $kotobaHistory = $this->clearingDao->getKotobaHistory($itemTreeBounds, $groupId);
+    }
 
     $ModBack = GetParm("modback", PARM_STRING) ?: "license";
     list($pageMenu, $textView) = $view->getView(NULL, $ModBack, 0, "", $highlights, false, true);
@@ -323,6 +329,9 @@ class ClearingView extends FO_Plugin
     $this->vars['selectedClearingScope'] = $selectedClearingScope;
     $this->vars['tmpClearingType'] = $this->clearingDao->isDecisionCheck($uploadTreeId, $groupId, DecisionTypes::WIP);
     $this->vars['bulkHistory'] = $bulkHistory;
+    $this->vars['hasKotobaFindings'] = $hasKotobaFindings;
+    $this->vars['kotobaHistory'] = $kotobaHistory;
+    $this->vars['isAdmin'] = Auth::isAdmin();
 
     $noLicenseUploadTreeView = new UploadTreeProxy($uploadId,
       array(UploadTreeProxy::OPT_SKIP_THESE => "noLicense",

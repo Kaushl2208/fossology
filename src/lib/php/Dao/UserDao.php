@@ -435,7 +435,21 @@ class UserDao
 
   /**
    * @param $groupId
-   * @return array
+   * @return string|null
+   */
+  public function getGroupNameByIdOrNull($groupId)
+  {
+    $groupRow =  $this->dbManager->getSingleRow("SELECT group_name FROM groups WHERE group_pk = $1",array($groupId),__METHOD__);
+    if (empty($groupRow)) {
+      return null;
+    }
+    return $groupRow['group_name'];
+  }
+
+  /**
+   * @param $groupId
+   * @return string
+   * @throws \Exception if the group does not exist
    */
   public function getGroupNameById($groupId)
   {
@@ -471,9 +485,18 @@ class UserDao
   /**
    * @param int $groupId
    * @param string $newGroupName
+   * @throws \Exception if the name is already taken by another group
    */
   function editGroup($groupId, $newGroupName)
   {
+    $groupAlreadyExists = $this->dbManager->getSingleRow(
+            "SELECT group_pk FROM groups WHERE LOWER(group_name)=LOWER($1) AND group_pk!=$2",
+            array($newGroupName, $groupId),
+            __METHOD__.'.gExists');
+    if ($groupAlreadyExists) {
+      throw new \Exception(_("Group exists. Try different Name, Group-Name checking is case-insensitive and Duplicate not allowed"));
+    }
+
     $this->dbManager->getSingleRow('UPDATE groups SET group_name=$2 WHERE group_pk=$1;',
             array($groupId, $newGroupName),__METHOD__.'.UpdateEditGroup');
   }

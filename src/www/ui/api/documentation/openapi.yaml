@@ -1723,6 +1723,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Info'
+        '403':
+          description: Access denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Info'
         '404':
           description: Resource not found.
           content:
@@ -1762,6 +1768,12 @@ paths:
       responses:
         '200':
           description: License is removed successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Info'
+        '403':
+          description: Access denied
           content:
             application/json:
               schema:
@@ -4420,6 +4432,7 @@ paths:
               - dep5
               - spdx2
               - spdx2tv
+              - spdx2csv
               - readmeoss
               - unifiedreport
               - clixml
@@ -4427,6 +4440,7 @@ paths:
               - spdx3json
               - spdx3rdf
               - spdx3jsonld
+              - spdx3tv
         - name: groupName
           description: The group name to chose while generating a report
           in: header
@@ -5559,7 +5573,7 @@ components:
           description: Scanners matches if all Nomos findings are within the Monk findings.
         bulk_reused:
           type: boolean
-          description: Bulk phrases from reused packages.
+          description: Reuse bulk phrases.
         new_scanner:
           type: boolean
           description: New scanner results, i.e., decisions were marked as work in progress if new scanner finds additional licenses.
@@ -5900,12 +5914,19 @@ components:
         compatibility:
           type: boolean
           description: Should Compatibility Analysis be run on this upload.
+        kotoba_bulk:
+          type: boolean
+          description: Should Kotoba Bulk Analysis be run on this upload.
     Reuser:
       type: object
       properties:
         reuse_upload:
-          type: integer
-          description: The UploadID to reuse.
+          oneOf:
+            - type: integer
+            - type: array
+              items:
+                type: integer
+          description: The UploadID(s) to reuse. Single integer or array of integers.
         reuse_group:
           type: string
           description: The group of the reused upload
@@ -5921,6 +5942,9 @@ components:
         reuse_copyright:
           type: boolean
           description: Copy the copyright deactivation and edits.
+        reuse_bulk:
+          type: boolean
+          description: Reuse bulk decisions.
       required:
         - reuse_upload
         - reuse_group
@@ -6374,6 +6398,7 @@ components:
             - password
             - dropdown
             - boolean
+            - checklist
         label:
           description: field label
           type: string
@@ -6384,7 +6409,7 @@ components:
           description: group order of the field
           type: integer
         option_value:
-          description: If type is 'dropdown', provide options in format op1{val1}|op2{val2}|...
+          description: If type is 'dropdown' or 'checklist', provide options in format op1{val1}|op2{val2}|...
           type: string
     Group:
       description: Group object
@@ -6690,6 +6715,7 @@ components:
             - grey
             - yellow
             - redGreen
+            - orange
         clearingProgress:
           type: object
           description: The progress of clearing.
@@ -7151,6 +7177,27 @@ components:
         spdxSelection:
           type: string
           description: shows checkbox status for spdx
+        cyclonedxSelection:
+          type: object
+          description: >
+            CycloneDX report settings. On update, send a JSON object with any
+            subset of these keys; the others keep their value.
+          properties:
+            licenseComment:
+              type: boolean
+            ignoreFilesWithoutInfo:
+              type: boolean
+            osselotExport:
+              type: boolean
+              description: Implies licenseComment in the generated report
+            tagNamespace:
+              type: string
+              pattern: '^[A-Za-z0-9._-]+(:[A-Za-z0-9._-]+)*:?$'
+              maxLength: 64
+              example: 'fossology:'
+            specVersion:
+              type: string
+              enum: ['1.4', '1.5', '1.6', '1.7']
         excludedObligations:
           type: string
           description: shows excluded obligations

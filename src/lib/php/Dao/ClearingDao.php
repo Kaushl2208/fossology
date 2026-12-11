@@ -1,6 +1,7 @@
 <?php
 /*
  SPDX-FileCopyrightText: © 2014-2018, 2020-2022 Siemens AG
+ SPDX-FileCopyrightText: © Fossology contributors
  Author: Johannes Najjar
 
  SPDX-License-Identifier: GPL-2.0-only
@@ -69,7 +70,7 @@ class ClearingDao
     }
 
     $filterClause = $onlyCurrent ? "DISTINCT ON(itemid)" : "";
-    $sortClause = $onlyCurrent ? "ORDER BY itemid, scope, id DESC" : "";
+    $sortClause = $onlyCurrent ? "ORDER BY itemid, id DESC" : "";
 
     $statementName .= "." . $uploadTreeTable . ($onlyCurrent ? ".current": "");
 
@@ -261,7 +262,7 @@ class ClearingDao
       $reportInfo = $row['reportinfo'];
       $acknowledgement = $row['acknowledgement'];
 
-      if ($clearingId !== $previousClearingId && $itemId !== $previousItemId) {
+      if ($clearingId !== $previousClearingId || $itemId !== $previousItemId) {
         //store the old one
         if (!$firstMatch) {
           $clearingsWithLicensesArray[] = $clearingDecisionBuilder->setClearingEvents($clearingEvents)->build();
@@ -269,11 +270,8 @@ class ClearingDao
 
         $firstMatch = false;
         //prepare the new one
-        if ($forClearingHistory) {
-          $previousClearingId = $clearingId;
-        } else {
-          $previousItemId = $itemId;
-        }
+        $previousClearingId = $clearingId;
+        $previousItemId = $itemId;
         $clearingEvents = array();
         $clearingDecisionBuilder = ClearingDecisionBuilder::create()
             ->setClearingId($row['id'])
@@ -458,6 +456,7 @@ INSERT INTO clearing_decision (
     $row = $this->dbManager->getSingleRow($statementGetOldata, $params, $statementName);
 
     if (!$row) {  //The license was not added as user decision yet -> we promote it here
+      $row = array();
       $type = ClearingEventTypes::USER;
       $row['type_fk'] = $type;
       $row['comment'] = "";
@@ -675,7 +674,10 @@ INSERT INTO clearing_decision (
             SELECT rb.lrb_pk, ce.clearing_event_pk ce_pk, ce.uploadtree_fk, rb.tried
             FROM relevant_bulks rb
               LEFT JOIN highlight_bulk h ON h.lrb_fk = rb.lrb_pk
-              LEFT JOIN clearing_event ce ON ce.clearing_event_pk = h.clearing_event_fk
+              LEFT JOIN LATERAL (
+                SELECT clearing_event_pk, uploadtree_fk FROM clearing_event
+                WHERE clearing_event_pk = h.clearing_event_fk LIMIT 1
+              ) ce ON true
             ), aggregated_tried AS (
             SELECT DISTINCT ON(lrb_pk) lrb_pk, ce_pk, tried, matched
             FROM (
@@ -730,6 +732,113 @@ INSERT INTO clearing_decision (
     $result = $this->dbManager->fetchAll($res);
     $this->dbManager->freeResult($res);
     return $result;
+  }
+
+  /**
+   * @param ItemTreeBounds $itemTreeBound
+   * @param int $groupId
+   * @return boolean True if file has kotoba findings, false otherwise
+   */
+  public function hasKotobaFindings(ItemTreeBounds $itemTreeBound, $groupId)
+  {
+    $uploadTreeTableName = $itemTreeBound->getUploadTreeTableName();
+    $uploadId = $itemTreeBound->getUploadId();
+    $left = $itemTreeBound->getLeft();
+    $right = $itemTreeBound->getRight();
+
+    $stmt = __METHOD__ . "." . $uploadTreeTableName;
+    $sql = "SELECT COUNT(*) FROM clearing_event ce
+            INNER JOIN $uploadTreeTableName ut ON ut.uploadtree_pk = ce.uploadtree_fk
+            WHERE ce.type_fk = " . ClearingEventTypes::KOTOBA . "
+            AND ce.group_fk = $1
+            AND ut.upload_fk = $2
+            AND ut.lft BETWEEN $3 AND $4";
+
+    $this->dbManager->prepare($stmt, $sql);
+    $res = $this->dbManager->execute($stmt, array($groupId, $uploadId, $left, $right));
+    $row = $this->dbManager->fetchArray($res);
+    $this->dbManager->freeResult($res);
+
+    return ($row && intval($row['count']) > 0);
+  }
+
+  /**
+   * @param ItemTreeBounds $itemTreeBound
+   * @param int $groupId
+   * @param boolean $onlyTried
+   * @return array[] where array has keys ("phraseId","id","text","matched","tried","removedLicenses","addedLicenses")
+   */
+  public function getKotobaHistory(ItemTreeBounds $itemTreeBound, $groupId, $onlyTried = true)
+  {
+    $uploadTreeTableName = $itemTreeBound->getUploadTreeTableName();
+    $itemId = $itemTreeBound->getItemId();
+    $uploadId = $itemTreeBound->getUploadId();
+    $left = $itemTreeBound->getLeft();
+    $right = $itemTreeBound->getRight();
+
+    $params = array($uploadId, $itemId, $left, $right, $groupId);
+    $stmt = __METHOD__ . "." . $uploadTreeTableName;
+
+    $triedExpr = "ut.lft BETWEEN $3 AND $4";
+    $triedFilter = "";
+    if ($onlyTried) {
+      $triedFilter = "AND " . $triedExpr;
+      $stmt .= ".tried";
+    }
+
+    // Group by cp_fk, not reportinfo: reportinfo is per-mapping metadata,
+    // empty for a "remove" mapping, so it is not a stable phrase identity.
+    $kotobaType = ClearingEventTypes::KOTOBA;
+    $sql = "WITH alltried AS (
+            SELECT h.cp_fk, ce.clearing_event_pk ce_pk, ce.uploadtree_fk,
+              $triedExpr AS tried
+            FROM clearing_event ce
+              INNER JOIN highlight_kotoba h ON h.clearing_event_fk = ce.clearing_event_pk
+              INNER JOIN $uploadTreeTableName ut ON ut.uploadtree_pk = ce.uploadtree_fk
+            WHERE ce.type_fk = $kotobaType
+            AND ce.group_fk = $5
+            AND ut.upload_fk = $1
+            $triedFilter
+            ORDER BY h.cp_fk, ce.clearing_event_pk
+            ), aggregated_tried AS (
+            SELECT DISTINCT ON(cp_fk) cp_fk, ce_pk, tried, matched
+            FROM (
+              SELECT DISTINCT ON(cp_fk) cp_fk, ce_pk, tried, true AS matched FROM alltried WHERE uploadtree_fk = $2
+              UNION ALL
+              SELECT DISTINCT ON(cp_fk) cp_fk, ce_pk, tried, false AS matched FROM alltried WHERE uploadtree_fk != $2 OR uploadtree_fk IS NULL
+            ) AS result ORDER BY cp_fk, matched DESC)
+            SELECT a.cp_fk, cp.text, lrf.rf_shortname, cplm.removing, a.tried, a.ce_pk, a.matched
+            FROM aggregated_tried a
+              INNER JOIN custom_phrase cp ON cp.cp_pk = a.cp_fk
+              INNER JOIN custom_phrase_license_map cplm ON cplm.cp_fk = a.cp_fk
+              INNER JOIN license_ref lrf ON cplm.rf_fk = lrf.rf_pk
+            ORDER BY a.cp_fk";
+
+    $this->dbManager->prepare($stmt, $sql);
+    $res = $this->dbManager->execute($stmt, $params);
+
+    $phrases = array();
+    while ($row = $this->dbManager->fetchArray($res)) {
+      $phraseId = $row['cp_fk'];
+
+      if (!array_key_exists($phraseId, $phrases)) {
+        $phrases[$phraseId] = array(
+            "phraseId" => $phraseId,
+            "id" => $row['ce_pk'],
+            "text" => $row['text'],
+            "matched" => $this->dbManager->booleanFromDb($row['matched']),
+            "tried" => $this->dbManager->booleanFromDb($row['tried']),
+            "removedLicenses" => array(),
+            "addedLicenses" => array());
+      }
+      $key = $this->dbManager->booleanFromDb($row['removing']) ? 'removedLicenses' : 'addedLicenses';
+      if (!in_array($row['rf_shortname'], $phrases[$phraseId][$key])) {
+        $phrases[$phraseId][$key][] = $row['rf_shortname'];
+      }
+    }
+
+    $this->dbManager->freeResult($res);
+    return $phrases;
   }
 
   /**
@@ -1009,10 +1118,12 @@ INSERT INTO clearing_decision (
       $bulkIds = array_merge($bulkIds,explode("\n", $row['jq_args']));
     }
     $this->dbManager->freeResult($res);
+    $bulkIds = array_unique(array_filter($bulkIds, 'is_numeric'));
+    sort($bulkIds, SORT_NUMERIC);
     if (empty($onlyCount)) {
-      return array_unique($bulkIds);
+      return $bulkIds;
     } else {
-      return count(array_unique($bulkIds));
+      return count($bulkIds);
     }
   }
 
@@ -1071,5 +1182,69 @@ INSERT INTO clearing_decision (
                  array($uploadId, DecisionScopes::REPO), $statementName);
 
     return count($countUpdated);
+  }
+
+  /**
+   * @brief Get clearing coverage (files of interest vs finally decided) per upload
+   *
+   * Mirrors the clearing-progress semantics of the UI (UploadTreeProxy):
+   * only real files count that are "of interest", i.e. have scanner findings
+   * (license_file rows other than No_license_found/Void) or an explicit
+   * clearing decision for the given group. A file counts as cleared when its
+   * latest decision for the group is one of the final decision types
+   * (Irrelevant, Identified, DoNotUse, NonFunctional).
+   * Note: unlike UploadTreeProxy, license findings are not restricted to the
+   * latest successful agent runs.
+   * @param int[] $uploadIds
+   * @param int $groupId
+   * @return array[] Map of uploadId => ['total'=>int, 'cleared'=>int]
+   */
+  public function getClearingCoverage($uploadIds, $groupId)
+  {
+    $uploadIds = array_values(array_unique(array_map('intval', $uploadIds)));
+    if (empty($uploadIds)) {
+      return [];
+    }
+
+    $finalTypes = implode(',', [
+      DecisionTypes::IRRELEVANT,
+      DecisionTypes::IDENTIFIED,
+      DecisionTypes::DO_NOT_USE,
+      DecisionTypes::NON_FUNCTIONAL]);
+
+    $coverage = [];
+    $stmtName = __METHOD__;
+    $this->dbManager->prepare($stmtName,
+      "SELECT ut.upload_fk, COUNT(*) AS total_files,
+              COUNT(*) FILTER (WHERE ld.decision_type IN ($finalTypes)) AS cleared_files
+       FROM uploadtree ut
+       LEFT JOIN LATERAL (SELECT cd.decision_type
+                          FROM clearing_decision cd
+                          WHERE cd.uploadtree_fk = ut.uploadtree_pk
+                            AND cd.group_fk = $2
+                          ORDER BY cd.clearing_decision_pk DESC LIMIT 1) ld ON TRUE
+       WHERE ut.upload_fk = ANY($1::int[])
+         AND (ut.ufile_mode & (3<<28)) = 0
+         AND ut.pfile_fk != 0
+         AND (EXISTS (SELECT 1 FROM license_file lf
+                      JOIN license_ref lr ON lr.rf_pk = lf.rf_fk
+                      WHERE lf.pfile_fk = ut.pfile_fk
+                        AND lr.rf_shortname NOT IN ('No_license_found','Void'))
+           OR ld.decision_type IS NOT NULL)
+       GROUP BY ut.upload_fk");
+    $res = $this->dbManager->execute($stmtName,
+      ['{' . implode(',', $uploadIds) . '}', $groupId]);
+    while ($row = $this->dbManager->fetchArray($res)) {
+      $coverage[intval($row['upload_fk'])] =
+        ['total' => intval($row['total_files']), 'cleared' => intval($row['cleared_files'])];
+    }
+    $this->dbManager->freeResult($res);
+
+    foreach ($uploadIds as $uploadId) {
+      if (!isset($coverage[$uploadId])) {
+        $coverage[$uploadId] = ['total' => 0, 'cleared' => 0];
+      }
+    }
+    return $coverage;
   }
 }

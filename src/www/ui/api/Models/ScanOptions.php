@@ -148,6 +148,9 @@ class ScanOptions
           } elseif ($agent == "softwareHeritage") {
             $agentsToAdd[] = "agent_shagent";
             $request->request->set("Check_agent_shagent", 1);
+          } elseif ($agent == "kotoba") {
+            $agentsToAdd[] = "agent_kotoba";
+            $request->request->set("Check_agent_kotoba", 1);
           } else {
             $agentsToAdd[] = "agent_$agent";
             $request->request->set("Check_agent_$agent", 1);
@@ -169,6 +172,9 @@ class ScanOptions
           } elseif ($agent == "heritage") {
             $agentsToAdd[] = "agent_shagent";
             $request->request->set("Check_agent_shagent", 1);
+          } elseif ($agent == "kotoba_bulk") {
+            $agentsToAdd[] = "agent_kotoba";
+            $request->request->set("Check_agent_kotoba", 1);
           } else {
             $agentsToAdd[] = "agent_$agent";
             $request->request->set("Check_agent_$agent", 1);
@@ -185,9 +191,17 @@ class ScanOptions
    */
   private function prepareReuser(Request &$request)
   {
-    if ($this->reuse->getReuseUpload() == 0) {
-      // No upload to reuse
+    $reuseUploads = $this->reuse->getReuseUploads();
+    $reuseUploads = array_filter($reuseUploads, function ($id) {
+      return $id > 0;
+    });
+    if (empty($reuseUploads)) {
       return;
+    }
+    foreach ($reuseUploads as $reuseUploadId) {
+      if (!$GLOBALS['container']->get("dao.upload")->isAccessible($reuseUploadId, Auth::getGroupId())) {
+        throw new HttpForbiddenException("Upload $reuseUploadId is not accessible for reuse");
+      }
     }
     $reuserRules = [];
     if ($this->reuse->getReuseMain() === true) {
@@ -202,9 +216,20 @@ class ScanOptions
     if ($this->reuse->getReuseCopyright() === true) {
       $reuserRules[] = 'reuseCopyright';
     }
+    if ($this->reuse->getReuseBulk() === true) {
+      $reuserRules[] = 'reuseBulk';
+    }
     $userDao = $GLOBALS['container']->get("dao.user");
-    $reuserSelector = $this->reuse->getReuseUpload() . "," . $userDao->getGroupIdByName($this->reuse->getReuseGroup());
-    $request->request->set('uploadToReuse', $reuserSelector);
+    $groupId = $userDao->getGroupIdByName($this->reuse->getReuseGroup());
+    $reuserSelectors = [];
+    foreach ($reuseUploads as $uploadId) {
+      $reuserSelectors[] = $uploadId . "," . $groupId;
+    }
+    if (count($reuserSelectors) === 1) {
+      $request->request->set('uploadToReuse', $reuserSelectors[0]);
+    } else {
+      $request->request->set('uploadToReuse', $reuserSelectors);
+    }
     $request->request->set('reuseMode', $reuserRules);
   }
 
@@ -217,9 +242,6 @@ class ScanOptions
     $deciderRules = [];
     if ($this->decider->getNomosMonk() === true) {
       $deciderRules[] = 'nomosInMonk';
-    }
-    if ($this->decider->getBulkReused() === true) {
-      $deciderRules[] = 'reuseBulk';
     }
     if ($this->decider->getNewScanner() === true) {
       $deciderRules[] = 'wipScannerUpdates';
